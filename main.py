@@ -61,7 +61,7 @@ except ImportError:
 # ═════════════════════════════════════════════════════════════════════════════
 CFG = {
     # ── Camera ──────────────────────────────────────────────────────────────
-    "camera_id":        0,         # webcam index
+    "camera_id":        1,         # webcam index
 
     # ── OpenVINO ────────────────────────────────────────────────────────────
     "models_dir":       "intel",   # folder containing the 4 model sub-dirs
