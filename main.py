@@ -12,21 +12,21 @@ Pipeline
 
 Screen projection  (paper Sections 3.2 – 3.3.4)
 ────────────────────────────────────────────────
-  • S_R_G  rotation matrix  G → S  (Eq. 8)
-  • Regression over 9 calibration points to find S_t_G  (Eqs 9-12)
-  • Per-calibration-point refinement + median blend  (Eqs 13-15)
+- S_R_G  rotation matrix  G → S  (Eq. 8)
+- Regression over 9 calibration points to find S_t_G  (Eqs 9-12)
+- Per-calibration-point refinement + median blend  (Eqs 13-15)
 
 SfM lateral compensation  (paper Section 3.3.5)
 ───────────────────────────────────────────────
-  • Lucas-Kanade optical flow on facial landmarks
+- Lucas-Kanade optical flow on facial landmarks
 
 Calibration UI  (Tkinter fullscreen)
 ─────────────────────────────────────
-  • 9-point grid  (3 × 3)
-  • 2 s stabilisation + 80-frame collection per point
-  • 1.5σ outlier rejection
-  • Live purple preview dot after 3+ points
-  • Saves  calibration.pkl
+- 9-point grid  (3 × 3)
+- 2 s stabilisation + 150-frame collection per point
+- 1.2σ outlier rejection
+- Live purple preview dot after 3+ points
+- Saves  calibration.pkl
 
 ═══════════════════════════════════════════════════════════════════════════════
 CONFIGURATION — edit the block below, then just run:
@@ -77,7 +77,7 @@ CFG = {
 
     # ── Calibration ─────────────────────────────────────────────────────────
     "stabilise_sec":    2.0,       # wait before collecting
-    "collect_frames":   150,        # frames per calibration point
+    "collect_frames":   150,       # frames per calibration point
     "outlier_sigma":    1.2,       # σ-threshold for outlier rejection
 
     # ── SfM lateral compensation ─────────────────────────────────────────────
@@ -86,7 +86,7 @@ CFG = {
     # ── Gaze cursor EMA smoothing (0 = no smooth, 1 = frozen) ────────────────
     "ema_alpha":        0.20,
 }
-# ══════════════════════════9═══════════════════════════════════════════════════
+# ═════════════════════════════════════════════════════════════════════════════
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -817,7 +817,7 @@ class ResultsWindow(tk.Toplevel):
         tv.pack(padx=16, fill="x")
 
         tk.Label(self,
-                 text="Quality = fraction of frames kept after 1.5σ outlier rejection",
+                 text="Quality = fraction of frames kept after 1.2σ outlier rejection",
                  font=("Courier New",8), fg=TEXT_DIM, bg=BG).pack(pady=(4,0))
         tk.Frame(self, bg="#1a2d3a", height=1).pack(fill="x", padx=24, pady=10)
         tk.Label(self, text="Saved  →  calibration.pkl",
@@ -851,7 +851,7 @@ class ResultsWindow(tk.Toplevel):
 
     def _go_live(self):
         self.destroy()
-        self._launch(self._proj, self._engine, self._cfg)
+        self._launch(self._proj, self._engine, self._cfg, self._data)
 
     def _recal(self):
         self.destroy()
@@ -859,16 +859,17 @@ class ResultsWindow(tk.Toplevel):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-#  PART 8 · Live gaze cursor overlay
+#  PART 8 · Live gaze cursor overlay (with full calibration grid & targets)
 # ─────────────────────────────────────────────────────────────────────────────
 
 class GazeCursor(tk.Toplevel):
     def __init__(self, parent, proj: GazeToScreenProjector,
-                 engine, cfg: dict):
+                 engine, cfg: dict, data: CalibData = None):
         super().__init__(parent)
         self.proj   = proj
         self.engine = engine
         self.cfg    = cfg
+        self.data   = data
         self._sfm   = SfMTracker() if cfg["use_sfm"] else None
         self._sx    = float(cfg["screen_w_px"]//2)
         self._sy    = float(cfg["screen_h_px"]//2)
@@ -879,23 +880,75 @@ class GazeCursor(tk.Toplevel):
 
         self.attributes("-fullscreen", True)
         self.attributes("-topmost", True)
-        self.configure(bg="#000000")
-        self.overrideredirect(True)
-        try: self.attributes("-transparentcolor","#000000")
-        except tk.TclError: pass
+        self.configure(bg=BG)
 
-        self.canvas = tk.Canvas(self, bg="#000000", highlightthickness=0)
+        self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
-        sw = self.winfo_screenwidth(); sh = self.winfo_screenheight()
-        self.canvas.create_text(
-            sw//2, 32,
-            text="LIVE GAZE  ·  ESC to exit  ·  d = debug window",
-            fill=DOT_LIVE, font=("Courier New",11,"bold"), tags="hint")
 
         self.bind("<Escape>", lambda e: self._close())
         self.bind("d", lambda e: self._toggle_debug())
+        self.bind("r", lambda e: self._recalibrate())
         self._debug_on = False
+
+        # Draw static calibration background once window geometry initializes
+        self.after(100, self._draw_background)
         self._tick()
+
+    def _draw_background(self):
+        c = self.canvas
+        c.delete("bg")
+        sw = self.winfo_screenwidth()
+        sh = self.winfo_screenheight()
+
+        # ── Background grid (matches CalibrationWindow) ─────────────────────────
+        for i in range(0, sw, 80):
+            c.create_line(i, 0, i, sh, fill="#070718", width=1, tags="bg")
+        for j in range(0, sh, 80):
+            c.create_line(0, j, sw, j, fill="#070718", width=1, tags="bg")
+
+        # ── Header & controls hint ────────────────────────────────────────────
+        c.create_text(sw//2, 28, text="LIVE GAZE TRACKING",
+                      fill=ACCENT, font=("Courier New", 13, "bold"),
+                      anchor="center", tags="bg")
+        c.create_rectangle(0, 48, sw, 54, fill=ACCENT, outline="", tags="bg")
+        c.create_text(
+            sw//2, 70,
+            text=f"Distance ≈ {self._dist:.0f} mm  ·  ESC = exit  ·  d = debug cam  ·  r = recalibrate",
+            fill=TEXT_MID, font=("Courier New", 10), anchor="center", tags="bg")
+
+        # ── All 9 calibration target markers ──────────────────────────────────
+        qualities = self.data.qualities if (self.data and self.data.qualities) else [1.0]*len(GRID_POS)
+
+        for i, ((nx, ny), label, q) in enumerate(zip(GRID_POS, GRID_LABELS, qualities)):
+            gx, gy = int(nx * sw), int(ny * sh)
+            col = DOT_DONE if q > 0.65 else WARN
+
+            # Outer guide rings
+            for r_ring, r_col in [(42, "#0d2030"), (32, "#0a2020")]:
+                c.create_oval(gx-r_ring, gy-r_ring, gx+r_ring, gy+r_ring,
+                              outline=r_col, fill="", width=1, tags="bg")
+
+            # Crosshair
+            c.create_line(gx-36, gy, gx+36, gy,
+                          fill=TEXT_DIM, width=1, dash=(3, 5), tags="bg")
+            c.create_line(gx, gy-36, gx, gy+36,
+                          fill=TEXT_DIM, width=1, dash=(3, 5), tags="bg")
+
+            # Target circle
+            c.create_oval(gx-8, gy-8, gx+8, gy+8,
+                          fill="#001a14", outline=col, width=2, tags="bg")
+            c.create_text(gx, gy, text="✓", fill=col,
+                          font=("Courier New", 7, "bold"), tags="bg")
+
+            # Label and quality below dot
+            info_txt = f"{label} ({int(q*100)}%)" if self.data else label
+            c.create_text(gx, gy+22, text=info_txt,
+                          fill=TEXT_MID, font=("Courier New", 8), tags="bg")
+
+        # ── Bottom legend ─────────────────────────────────────────────────────
+        c.create_text(sw-14, sh-14, text="● live gaze cursor",
+                      fill=DOT_LIVE, font=("Courier New", 9),
+                      anchor="se", tags="bg")
 
     def _tick(self):
         if not self._on: return
@@ -984,8 +1037,7 @@ class GazeCursor(tk.Toplevel):
                 cv2.circle(frame,(lx,ly),4,col,-1)
             # head-pose axes from nose
             cx,cy_p = lms[2]
-            for ypr, arr, c in [(yaw,pitch,roll),]:
-                _head_axes(frame,(cx,cy_p),yaw,pitch,roll)
+            _head_axes(frame,(cx,cy_p),yaw,pitch,roll)
             # gaze arrows
             for ctr in lms[:2]:
                 ex=int(ctr[0]+gx*140); ey=int(ctr[1]-gy*140)
@@ -999,6 +1051,10 @@ class GazeCursor(tk.Toplevel):
         self._debug_on = not self._debug_on
         if not self._debug_on:
             cv2.destroyAllWindows()
+
+    def _recalibrate(self):
+        self._close()
+        self.master.run_calibration()
 
     def _close(self):
         self._on = False
@@ -1061,8 +1117,8 @@ class App(tk.Tk):
         ResultsWindow(self, data, self._proj, self._engine, CFG,
                       launch_cursor_fn=self._launch_cursor)
 
-    def _launch_cursor(self, proj, engine, cfg):
-        GazeCursor(self, proj, engine, cfg)
+    def _launch_cursor(self, proj, engine, cfg, data=None):
+        GazeCursor(self, proj, engine, cfg, data)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
